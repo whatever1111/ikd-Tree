@@ -1,10 +1,19 @@
 #include "ikd_Tree.h"
 
 /*
-Description: ikd-Tree: an incremental k-d tree for robotic applications 
+Description: ikd-Tree: an incremental k-d tree for robotic applications
 Author: Yixi Cai
 email: yixicai@connect.hku.hk
 */
+
+// --- ikd-tree rebuild profiling counters (see ikd_Tree.h) ---
+std::atomic<uint64_t> g_ikd_rebuild_count{0};
+std::atomic<uint64_t> g_ikd_rebuild_us{0};
+std::atomic<uint64_t> g_ikd_rebuild_max_us{0};
+std::atomic<uint64_t> g_ikd_rebuild_max_size{0};
+std::atomic<uint64_t> g_ikd_root_rebuild_count{0};
+std::atomic<uint64_t> g_ikd_inline_rebuild_us{0};
+std::atomic<bool>     g_ikd_rebuild_active{false};
 
 template <typename PointType>
 KD_TREE<PointType>::KD_TREE(float delete_param, float balance_param, float box_length)
@@ -246,6 +255,10 @@ void KD_TREE<PointType>::multi_thread_rebuild()
                 printf("\n\n\n\n\n\n\n\n\n\n\n ERROR!!! \n\n\n\n\n\n\n\n\n");
             }
             rebuild_flag = true;
+            // [ikd-profile] mark background rebuild active + time it
+            const bool prof_is_root = (*Rebuild_Ptr == Root_Node);
+            const auto prof_rb_t0 = std::chrono::steady_clock::now();
+            g_ikd_rebuild_active.store(true, std::memory_order_relaxed);
             if (*Rebuild_Ptr == Root_Node)
             {
                 Treesize_tmp = Root_Node->TreeSize;
@@ -350,6 +363,20 @@ void KD_TREE<PointType>::multi_thread_rebuild()
             Rebuild_Ptr = nullptr;
             pthread_mutex_unlock(&working_flag_mutex);
             rebuild_flag = false;
+            // [ikd-profile] accumulate this background rebuild
+            {
+                const uint64_t us = (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(
+                                        std::chrono::steady_clock::now() - prof_rb_t0).count();
+                const uint64_t sz = (uint64_t)old_root_node->TreeSize;
+                g_ikd_rebuild_us.fetch_add(us, std::memory_order_relaxed);
+                g_ikd_rebuild_count.fetch_add(1, std::memory_order_relaxed);
+                if (prof_is_root) g_ikd_root_rebuild_count.fetch_add(1, std::memory_order_relaxed);
+                uint64_t pm = g_ikd_rebuild_max_us.load(std::memory_order_relaxed);
+                while (us > pm && !g_ikd_rebuild_max_us.compare_exchange_weak(pm, us, std::memory_order_relaxed)) {}
+                uint64_t ps = g_ikd_rebuild_max_size.load(std::memory_order_relaxed);
+                while (sz > ps && !g_ikd_rebuild_max_size.compare_exchange_weak(ps, sz, std::memory_order_relaxed)) {}
+                g_ikd_rebuild_active.store(false, std::memory_order_relaxed);
+            }
             /* Delete discarded tree nodes */
             delete_tree_nodes(&old_root_node);
         }
@@ -749,6 +776,8 @@ void KD_TREE<PointType>::Rebuild(KD_TREE_NODE **root)
     }
     else
     {
+        // [ikd-profile] inline rebuild runs on the CALLING (main) thread -> direct stall
+        const auto prof_inl_t0 = std::chrono::steady_clock::now();
         father_ptr = (*root)->father_ptr;
         int size_rec = (*root)->TreeSize;
         PCL_Storage.clear();
@@ -759,6 +788,10 @@ void KD_TREE<PointType>::Rebuild(KD_TREE_NODE **root)
             (*root)->father_ptr = father_ptr;
         if (*root == Root_Node)
             STATIC_ROOT_NODE->left_son_ptr = *root;
+        g_ikd_inline_rebuild_us.fetch_add(
+            (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - prof_inl_t0).count(),
+            std::memory_order_relaxed);
     }
     return;
 }

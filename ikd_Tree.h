@@ -8,6 +8,8 @@
 #include <math.h>
 #include <algorithm>
 #include <memory.h>
+#include <atomic>
+#include <cstdint>
 #include <pcl/point_types.h>
 
 #define EPSS 1e-6
@@ -16,6 +18,17 @@
 #define DOWNSAMPLE_SWITCH true
 #define ForceRebuildPercentage 0.2
 #define Q_LEN 1000000
+
+// --- ikd-tree rebuild profiling (defined in ikd_Tree.cpp, read by FAST-LIO front-end) ---
+// Lets the single-threaded front-end attribute per-scan spikes to background-rebuild
+// lock-wait vs. raw tree compute. All updates are relaxed-atomic and off the hot path.
+extern std::atomic<uint64_t> g_ikd_rebuild_count;       // background rebuilds completed
+extern std::atomic<uint64_t> g_ikd_rebuild_us;          // total active background-rebuild wall time (us)
+extern std::atomic<uint64_t> g_ikd_rebuild_max_us;      // longest single background rebuild (us)
+extern std::atomic<uint64_t> g_ikd_rebuild_max_size;    // node count of largest rebuild
+extern std::atomic<uint64_t> g_ikd_root_rebuild_count;  // whole-tree (root) rebuilds
+extern std::atomic<uint64_t> g_ikd_inline_rebuild_us;   // inline (main-thread) rebuild time (us)
+extern std::atomic<bool>     g_ikd_rebuild_active;      // background rebuild in progress
 
 using namespace std;
 
